@@ -10,7 +10,7 @@
 
 - **離線優先**：旅途中常沒網路（山上），記帳要能離線，連上網路自動同步 → Firestore 離線快取（`persistentLocalCache`），寫入不 await。
 - **語音記帳**：zh-TW 規則解析（`js/parse.js`，離線可用），有網路且開 AI 時改用 Gemini 解析。
-- **拍明細自動拆帳**：Gemini 辨識店名、品項、稅、總額；每個品項可指定誰分攤，稅按比例分。離線拍的照片先存 IndexedDB「待辨識」。
+- **拍明細自動拆帳**：Gemini 辨識店名、品項、稅、總額；每個品項可指定誰分攤，稅按比例分。照片一律先存 IndexedDB「待辨識」，儲存開支後才刪（1.5.5）。
 - **Firebase**：選它是為了日後多人同步。登入用**匿名**（iOS 主畫面 PWA 的 Google 彈窗不可靠），另有可選的「連結 Google 帳號」做跨手機備份（`linkWithRedirect`，見「改版注意」；Google 帳號已綁過別台時用 `signInWithCredential` 切換）。
 - **多幣別**：每筆用當地幣別，結算依 `trip.rates` 換成結算幣別；結算用貪婪法算最少轉帳筆數。
 - 沒有建置工具：純 ES modules，Firebase JS SDK 13.2.0 從 gstatic 動態載入。
@@ -29,7 +29,7 @@
 | `js/ai.js` | Firebase AI Logic（Gemini Developer API）＋ App Check；模型依序嘗試 `AI_MODELS` |
 | `js/store.js` | localStorage 設定、IndexedDB 待辨識照片佇列 |
 | `js/config.js` | Firebase 設定、`APP_CHECK` 金鑰、`AI_MODELS`、`APP_VERSION` |
-| `sw.js` | 離線殼：App 檔案網路優先（`cache: 'no-cache'`）、SDK 快取優先 |
+| `sw.js` | 離線殼：App 檔案與 SDK 都快取優先（1.5.5 起），新版由 `VERSION` 改變觸發整組安裝 |
 | `firestore.rules` | 安全規則：成員（`memberUids`）才能讀寫帳；非成員只能把自己加入 |
 
 ## Firebase 專案（tripsplit-86d7e，Spark 免費方案）— 已全部設定完成
@@ -44,8 +44,9 @@
 
 ## 改版注意
 
-- 每次改動要同時調高 `js/config.js` 的 `APP_VERSION` 與 `sw.js` 的 `VERSION`，首頁最下面會顯示版本，方便確認手機拿到新版。
-- 自動檢查更新（1.3.0 起）：回到前景、每 30 分鐘、重新連網時抓 `js/config.js?vcheck=…`（`sw.js` 對 `vcheck` 不走快取）比對 `APP_VERSION`，較新就在上方顯示「有新版本・更新」，按了才 `location.reload()`。所以 **`APP_VERSION` 的格式要維持 `export const APP_VERSION = 'x.y.z';`**。點首頁、說明頁或旅行設定頁的版本號會立刻檢查（`checkForUpdateNow`），顯示「已是最新版」、沒網路或失敗原因。手機上也可以滑掉 App 重開拿新版。
+- 每次改動要同時調高 `js/config.js` 的 `APP_VERSION` 與 `sw.js` 的 `VERSION`，首頁最下面會顯示版本，方便確認手機拿到新版。**1.5.5 起快取優先，`sw.js` 的 `VERSION` 沒調高，手機就永遠拿不到新檔**；新增 App 檔案要加進 `SHELL`。
+- 自動檢查更新（1.3.0 起）：回到前景、每 30 分鐘、重新連網時抓 `js/config.js?vcheck=…`（`sw.js` 對 `vcheck` 不走快取）比對 `APP_VERSION`，較新就在上方顯示「有新版本・更新」，按了才更新：`applyUpdate()` 等新版 service worker 裝好、接手後再 `location.reload()`。所以 **`APP_VERSION` 的格式要維持 `export const APP_VERSION = 'x.y.z';`**。點首頁、說明頁或旅行設定頁的版本號會立刻檢查（`checkForUpdateNow`），顯示「已是最新版」、沒網路或失敗原因。滑掉 App 重開時，第一次會在背景裝新版，第二次才看到。
+- **弱訊號開 App**（1.5.5）：連得上但沒回應時，原本網路優先會卡住打不開，所以改快取優先。Auth 啟動時的帳號確認最多等 4 秒（`firebase.js` 的 `limitStartupAuth`），逾時就用手機裡存的帳號；從 Google 登入頁回來時不限時。
 - `initializeAuth` 必須帶 `popupRedirectResolver`，否則 Google 登入直接丟 `auth/argument-error`。用子類別關掉 `_shouldInitProactively`，避免 iOS 啟動時連網路拖慢離線開 App。畫面測試用 mock，抓不到這類 SDK 設定錯誤。
 - 連結 Google 用 **redirect**（`linkWithRedirect` ＋ 啟動時 `getRedirectResult`）。popup 在 iOS 主畫面 App 會開到 Safari，儲存空間不同，App 收不到結果（1.2.6 實測失敗）。redirect 要求登入元件與 App 同網域，所以 `authDomain` 是 `keyw007.github.io`，登入元件放在 `keyw007/keyw007.github.io` repo 的 `__/auth/`，Google Cloud OAuth 用戶端已加轉址 `https://keyw007.github.io/__/auth/handler`。
 - App 圖示：原稿 `icons/icon.svg`（行李箱＋日圓硬幣），`icons/icon-maskable.svg` 是縮到 76% 的版本。改完執行 `python3 tools/render_icons.py` 產生 PNG，並把 `index.html`、`manifest.webmanifest` 裡的 `?v=` 加一。iPhone 主畫面圖示是加入當下存下來的，要刪掉主畫面 App 再重新加入才會換。

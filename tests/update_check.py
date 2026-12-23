@@ -8,6 +8,7 @@ REPO = Path(tempfile.mkdtemp()) / 'repo'
 shutil.copytree(SRC, REPO, ignore=shutil.ignore_patterns('.git'))
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else '/tmp/tripsplit-update'); OUT.mkdir(parents=True, exist_ok=True)
 cfg = REPO / 'js/config.js'; orig = cfg.read_text()
+sw = REPO / 'sw.js'
 srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8768'], cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1); errors = []
 def setup(ctx):
@@ -32,6 +33,7 @@ try:
         page.screenshot(path=str(OUT / 'latest_toast.png'))
         # 伺服器換成新版本
         cfg.write_text(re.sub(r"APP_VERSION = '[\d.]+'", "APP_VERSION = '9.9.9'", orig))
+        sw.write_text(re.sub(r'tripsplit-v[\d.]+', 'tripsplit-v9.9.9', sw.read_text()))  # 快取優先，要兩個版本號一起改才會更新
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # 一分鐘內會被略過
         page.wait_for_timeout(500)
         print('一分鐘內重複檢查被略過？', page.locator('#update-bar').count() == 0)

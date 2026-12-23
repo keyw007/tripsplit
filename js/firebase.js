@@ -17,6 +17,7 @@ export async function initFirebase() {
   class LazyPopupResolver extends au.browserPopupRedirectResolver {
     get _shouldInitProactively() { return false; }
   }
+  const stopLimit = limitStartupAuth();
   const auth = au.initializeAuth(app, {
     persistence: [au.indexedDBLocalPersistence, au.browserLocalPersistence],
     popupRedirectResolver: LazyPopupResolver,
@@ -24,8 +25,32 @@ export async function initFirebase() {
   const db = fs.initializeFirestore(app, {
     localCache: fs.persistentLocalCache({ tabManager: fs.persistentMultipleTabManager() }),
   });
+  auth.authStateReady().finally(stopLimit);
   fb = { app, auth, db, fs, au };
   return fb;
+}
+
+// 開 App 時 Auth 會先向伺服器確認帳號，訊號很弱時要等 30 秒以上才放棄。
+// 啟動期間這類請求最多等 4 秒；逾時等於沒網路，Auth 會直接用手機裡存的帳號。
+// 第一次建立帳號（signUp）不限時；剛從 Google 登入頁回來時也不限，避免綁定到一半失敗。
+const LINKING_KEY = 'ts_linking';
+function limitStartupAuth(ms = 4000) {
+  const linking = sessionStorage.getItem(LINKING_KEY);
+  sessionStorage.removeItem(LINKING_KEY);
+  if (linking) return () => {};
+  const realFetch = window.fetch;
+  const deadline = Date.now() + ms;
+  const limited = (input, init) => {
+    const url = String(input?.url || input);
+    if (!/accounts:lookup|securetoken\.googleapis\.com/.test(url)) return realFetch.call(window, input, init);
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new TypeError('startup auth timeout')), Math.max(0, deadline - Date.now()));
+    });
+    return Promise.race([realFetch.call(window, input, init), timeout]).finally(() => clearTimeout(timer));
+  };
+  window.fetch = limited;
+  return () => { if (window.fetch === limited) window.fetch = realFetch; };
 }
 
 export function getFb() {
@@ -68,6 +93,7 @@ export async function linkGoogle() {
   const { auth, au } = fb;
   const provider = new au.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
+  sessionStorage.setItem(LINKING_KEY, '1');
   if (auth.currentUser?.isAnonymous) await au.linkWithRedirect(auth.currentUser, provider);
   else await au.signInWithRedirect(auth, provider);
 }

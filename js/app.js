@@ -1253,10 +1253,13 @@ async function handlePhoto(file) {
     toast(aiEnabled() ? '照片已存起來，有網路時再辨識' : '照片已存起來');
     return;
   }
-  await recognizeAndEdit(item, false);
+  // 先存再辨識：辨識到一半滑掉 App，或辨識完沒儲存就關掉，照片都還在「待辨識」。儲存開支後才刪掉
+  const queued = await queueReceipt(item).then(() => true, (err) => { console.warn('[queueReceipt]', err); return false; });
+  if (queued) await refreshReceipts();
+  await recognizeAndEdit(item, queued);
 }
 
-async function recognizeAndEdit(item, fromQueue) {
+async function recognizeAndEdit(item, queued) {
   const t = S.trip;
   openSheet((b) => {
     b.innerHTML = `<h3>辨識中…</h3><img class="receipt-thumb" src="${item.dataUrl}" alt="收據照片"><p class="muted" style="text-align:center"><span class="spinner"></span> AI 正在讀收據</p>`;
@@ -1282,10 +1285,10 @@ async function recognizeAndEdit(item, fromQueue) {
       category: CATEGORIES.some((c) => c.id === r.category) ? r.category : guessCategory(`${r.store} ${r.titleZh}`),
       items,
       _thumb: item.dataUrl,
-    }, { queueId: fromQueue ? item.id : null, source: `收據辨識・${secondsSince(t0)}`, detail: aiTimingText(aiMod) });
+    }, { queueId: queued ? item.id : null, source: `收據辨識・${secondsSince(t0)}`, detail: aiTimingText(aiMod) });
   } catch (err) {
     console.error(err);
-    if (!fromQueue) { await queueReceipt(item); await refreshReceipts(); }
+    if (!queued) { await queueReceipt(item); await refreshReceipts(); }
     openSheet((b) => {
       b.innerHTML = `<h3>辨識失敗</h3><img class="receipt-thumb" src="${item.dataUrl}" alt="收據照片">
         <p class="muted small">${esc(String(err?.message || err)).slice(0, 200)}</p>
@@ -1540,6 +1543,33 @@ async function checkForUpdateNow() {
   // newer：上方已顯示「有新版本」
 }
 
+// App 檔案是快取優先，所以要等新版 service worker 裝好、接手後再重新載入，才會拿到新檔
+async function applyUpdate(btn) {
+  btn.disabled = true;
+  btn.textContent = '下載中…';
+  const ready = await withTimeout((async () => {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (!reg) return true; // 沒有 service worker：重新載入就會走網路
+    await reg.update();
+    const sw = reg.installing || reg.waiting || reg.active;
+    if (sw.state !== 'activated') {
+      await new Promise((resolve, reject) => {
+        const check = () => {
+          if (sw.state === 'activated') resolve();
+          else if (sw.state === 'redundant') reject(new Error('新版安裝失敗'));
+        };
+        sw.addEventListener('statechange', check);
+        check();
+      });
+    }
+    return true;
+  })(), 30000).catch((err) => { console.warn('[update]', err); return false; });
+  if (ready) { location.reload(); return; }
+  btn.disabled = false;
+  btn.textContent = '更新';
+  toast('新版還沒下載完，請在網路好一點的地方再按一次', 4000);
+}
+
 function showUpdateBar(version) {
   let bar = document.getElementById('update-bar');
   if (!bar) {
@@ -1549,7 +1579,7 @@ function showUpdateBar(version) {
     document.body.appendChild(bar);
     bar.addEventListener('click', (ev) => {
       if (ev.target.closest('[data-upd=later]')) { bar.remove(); return; }
-      if (ev.target.closest('[data-upd=go]')) location.reload();
+      if (ev.target.closest('[data-upd=go]')) applyUpdate(ev.target.closest('[data-upd=go]'));
     });
   }
   bar.innerHTML = `<span class="grow">有新版本 v${esc(version)}</span><button class="btn" data-upd="later">稍後</button><button class="btn primary" data-upd="go">更新</button>`;

@@ -54,23 +54,36 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// 幣別、元、塊先換成這個記號，才知道哪個數字後面接著錢
+const MONEY = '¤';
+// 數字後面接這些字時是數量、日期或時間，不是金額（2 個、3 人、12 月 27 日、7 點）
+const COUNT_WORDS = '(?:個|杯|張|份|瓶|人|位|天|夜|晚|泊|號|月|日|點|碗|盒|包|罐|支|次|樓|件|雙|組|公里|公尺)';
+
 function findAmount(text) {
   // 阿拉伯數字，可帶千分位、小數、萬／千／k
-  const m = text.match(/(\d[\d,]*(?:\.\d+)?)\s*(萬|万|千|k|K)?/);
-  if (m) {
+  const all = [...text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(萬|万|千|k|K)?/g)].map((m) => {
     let n = parseFloat(m[1].replace(/,/g, ''));
     if (m[2] === '萬' || m[2] === '万') n *= 10000;
     else if (m[2]) n *= 1000;
-    return { amount: n, match: m[0] };
-  }
+    const before = text.slice(0, m.index);
+    const after = text.slice(m.index + m[0].length);
+    const count = new RegExp(`^\\s*${COUNT_WORDS}`).test(after)
+      || /^\s*[-－/]\s*\d/.test(after) || /\d\s*[-－/]\s*$/.test(before) // 7-11、12/27
+      || (m[1] === '711' && !after.trimStart().startsWith(MONEY));
+    return { amount: n, index: m.index, length: m[0].length, money: after.trimStart().startsWith(MONEY), count };
+  });
+  // 後面接著幣別的優先；沒有的話，扣掉數量、日期後取最大的
+  const usable = all.filter((x) => !x.count);
+  const best = all.find((x) => x.money) || usable.sort((a, b) => b.amount - a.amount)[0];
+  if (best) return best;
   // 中文數字：必須含單位字（十百千萬），或後面接金額字，避免把「一起」當成 1
-  const cm = text.match(/[零〇一二兩两三四五六七八九十百千萬万]+(?=\s*(元|塊|日圓|日幣|日元|円|台幣|美金|$|\s))/) ||
+  const cm = text.match(/[零〇一二兩两三四五六七八九十百千萬万]+(?=\s*(¤|$|\s))/) ||
     text.match(/[零〇一二兩两三四五六七八九]*[十百千萬万][零〇一二兩两三四五六七八九十百千萬万]*/);
   if (cm) {
     const n = cnToNumber(cm[0]);
-    if (n > 0) return { amount: n, match: cm[0] };
+    if (n > 0) return { amount: n, index: cm.index, length: cm[0].length };
   }
-  return null;
+  return all[0] || null; // 只有「7-11」「2 個」這類數字時，還是先填第一個讓使用者改
 }
 
 export function guessCategory(text) {
@@ -107,24 +120,30 @@ export function parseExpenseText(text, { members = [], meId = null, defaultCurre
   rest = rest.replace(/前天|昨天|昨晚|今天|今晚/g, ' ');
   const d = new Date(today);
   d.setDate(d.getDate() + dayOffset);
-  result.date = d.toISOString().slice(0, 10);
+  // 用手機當地的日期；toISOString() 是 UTC，日本早上 9 點前會變成前一天
+  const p2 = (n) => String(n).padStart(2, '0');
+  result.date = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+
+  // 「兩個人」「2 個人」「每個人」是全部人分，要先拿掉，不然下面會把「個人」當成只算我
+  rest = rest.replace(/(^|[^\d.,])([2-9]|[1-9]\d)\s*個人/g, '$1 ').replace(/(^|[^十百千萬万])[兩两二三四五六七八九十幾每]個人/g, '$1 ');
 
   // 幣別
   for (const c of CURRENCY_WORDS) {
     if (c.re.test(rest)) {
       result.currency = c.code;
-      rest = rest.replace(c.re, ' ');
+      rest = rest.replace(c.re, MONEY);
       break;
     }
   }
-  rest = rest.replace(/(塊錢|塊|元)/g, ' ');
+  rest = rest.replace(/(塊錢|塊|元)/g, MONEY);
 
   // 金額
   const a = findAmount(rest);
   if (a) {
     result.amount = a.amount;
-    rest = rest.replace(a.match, ' ');
+    rest = `${rest.slice(0, a.index)} ${rest.slice(a.index + a.length)}`;
   }
+  rest = rest.replaceAll(MONEY, ' ');
 
   // 成員名稱對照（也接受只講名字的最後一個字，例如「薰」）
   const nameAlts = members.map((m) => ({ id: m.id, names: [m.name, ...(m.name.length >= 2 ? [m.name.slice(-2)] : [])] }));

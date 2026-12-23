@@ -176,3 +176,27 @@ test('換匯平均匯率與四捨五入', () => {
   assert.equal(roundRate(32.4567), 32.46);
   assert.equal(roundRate(0.0231549), 0.02315);
 });
+
+test('語音：「兩個人平分」是全部人，不是只算我', () => {
+  for (const t of ['晚餐 6000 兩個人平分', '門票 3000 2 個人', '晚餐 6000 每個人平均', '晚餐 6000 兩人平分']) {
+    assert.equal(parseExpenseText(t, opt).participantIds, null, t);
+  }
+  assert.deepEqual(parseExpenseText('藥妝 2000 個人', opt).participantIds, ['a']);
+});
+
+test('語音：日期用手機當地時間（日本早上 9 點前不會變前一天）', () => {
+  const today = new Date(2026, 11, 27, 0, 30); // 當地 00:30
+  assert.equal(parseExpenseText('早餐 800', { ...opt, today }).date, '2026-12-27');
+  assert.equal(parseExpenseText('昨天晚餐 800', { ...opt, today }).date, '2026-12-26');
+});
+
+test('語音：店名、數量、日期裡的數字不當成金額', () => {
+  const cases = {
+    '7-11 飯糰 300': 300, '711 便當 598': 598, '7-11 咖啡 150 日圓 現金': 150,
+    '全家 飯糰 2 個 300 日圓': 300, '12/27 晚餐 5000': 5000, '12月27日 晚餐 5000': 5000,
+    '飯糰 300 日圓 2 個': 300, '7-11 三百塊': 300, '兩張車票 6800 日圓': 6800,
+    '3 天 2 夜 住宿 1.5萬': 15000, '日幣 3000 午餐': 3000, 'NT$ 1,580 伴手禮': 1580, '計程車 三千五百日圓': 3500,
+  };
+  for (const [t, n] of Object.entries(cases)) assert.equal(parseExpenseText(t, opt).amount, n, t);
+  assert.equal(parseExpenseText('7-11 飯糰 300', opt).title, '7-11 飯糰');
+});
